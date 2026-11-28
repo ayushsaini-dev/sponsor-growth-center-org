@@ -135,7 +135,23 @@ def copilot(c,mode,date,question):
   metrics={k:v for k,v in current.items() if k not in ('sponsors','payments','tasks')}
   metrics['top_overdue']=[{k:r[k] for k in ('id','name','owner','amount','paid','overdue')} for r in sorted(current['sponsors'],key=lambda r:-r['overdue'])[:5] if r['overdue']>0]
   metrics['open_tasks']=[{k:r[k] for k in ('id','title','owner','due','status','kind')} for r in current['tasks'] if r['status']!='Done'][:30]
+ # Format core monetary amounts in application code; the model must not regroup or rescale them.
+ def exact_inr(n):
+  if n is None:return 'Unknown'
+  n=int(round(n)); sign='-' if n<0 else ''; digits=str(abs(n))
+  if len(digits)>3:
+   rest=digits[:-3]; parts=[]
+   while rest:parts.insert(0,rest[-2:]);rest=rest[:-2]
+   digits=','.join(parts+[digits[-3:]])
+  return sign+'₹'+digits
+ if mode=='simulation':
+  raw={'cash_received':metrics['cash'],'signed_value':metrics['signed_value'],'forecast':metrics['forecast'],'forecast_gap':metrics['gap'],'overdue':metrics['overdue'],'target':metrics['settings']['target'],'budget':metrics['settings']['budget'],'spent':metrics['spent']}
+ else:
+  raw={'actual_cash_received':None,'confirmed_cash_value':metrics['cash_value'],'confirmed_in_kind_value':metrics['in_kind'],'late_pipeline':metrics['late_pipeline']}
+ formatted={k:exact_inr(v) for k,v in raw.items()}
+ metrics['verified_display_amounts']=formatted
  system+='\nFresh deterministic dashboard evidence: '+json.dumps(metrics,ensure_ascii=False)
+ system+='\nIMPORTANT: verified_display_amounts are already formatted by the application. When reporting any of these amounts, copy the exact display string unchanged. Never regroup digits, append zeros, convert units or recalculate these values. For other exact calculations, use SQL. Current cash received is not signed value or forecast.'
  messages=[{'role':'system','content':system}]
  for h in history:messages.extend([{'role':'user','content':h['question']},{'role':'assistant','content':h['answer']}])
  messages.append({'role':'user','content':question}); dd=None; evidence=['fresh dashboard metrics']; cache={}
