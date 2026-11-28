@@ -154,23 +154,22 @@ def copilot(c,mode,date,question):
    messages.append({'role':'tool','tool_call_id':call['id'],'content':json.dumps(result,ensure_ascii=False)})
  return 'Analysis exceeded tool-call limit; ask a narrower question. No unsupported conclusion is returned.',dd
 
-# One shared reviewer workspace. Authentication is optional on localhost, mandatory on Railway.
-AI_LOCK=threading.Lock()
-AI_COUNTS={}
+# Public, shared fictional demo; Gemini credentials remain server-side.
+# Persist the daily question counter across restarts.
 def allow_ai():
- day=datetime.date.today().isoformat()
- with AI_LOCK:
-  used=AI_COUNTS.get(day,0)
-  if used>=int(os.environ.get('AI_DAILY_LIMIT','40')):return False
-  AI_COUNTS.clear();AI_COUNTS[day]=used+1;return True
+ day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+ with connect() as c:
+  c.execute('BEGIN IMMEDIATE')
+  c.execute('CREATE TABLE IF NOT EXISTS ai_usage(day TEXT PRIMARY KEY, count INTEGER NOT NULL)')
+  row=c.execute('SELECT count FROM ai_usage WHERE day=?',(day,)).fetchone()
+  if (row[0] if row else 0)>=max(0,int(os.environ.get('AI_DAILY_LIMIT','40'))):return False
+  c.execute('INSERT INTO ai_usage(day,count) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET count=count+1',(day,))
+  c.execute('DELETE FROM ai_usage WHERE day<?',(day,))
+  return True
 
 class Handler(BaseHTTPRequestHandler):
  def authorized(self):
-  password=os.environ.get('DEMO_PASSWORD','')
-  if not password:return not bool(os.environ.get('RAILWAY_ENVIRONMENT') or os.environ.get('RAILWAY_PROJECT_ID'))
-  expected=base64.b64encode(('reviewer:'+password).encode()).decode()
-  if hmac.compare_digest(self.headers.get('Authorization','').encode(),('Basic '+expected).encode()):return True
-  self.send_response(401);self.send_header('WWW-Authenticate','Basic realm="CampusFest reviewer"');self.send_header('Cache-Control','no-store');self.send_header('Content-Length','0');self.end_headers();return False
+  return True
  def send_json(self,obj,status=200):
   b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
  def do_GET(self):
@@ -217,6 +216,5 @@ class Handler(BaseHTTPRequestHandler):
   except Exception as e:traceback.print_exc();self.send_json({'error':'Unexpected application error'},500)
 if __name__=='__main__':
  hosted=bool(os.environ.get('RAILWAY_ENVIRONMENT') or os.environ.get('RAILWAY_PROJECT_ID'))
- if hosted and len(os.environ.get('DEMO_PASSWORD',''))<12:raise SystemExit('Set DEMO_PASSWORD to a unique password of at least 12 characters before deploying.')
  if hosted and not os.environ.get('SPONSOR_DB'):raise SystemExit('Set SPONSOR_DB to the persistent volume database path.')
  core.init();port=int(os.environ.get('PORT','8000'));host='0.0.0.0' if hosted or os.environ.get('BIND_PUBLIC')=='1' else '127.0.0.1';print(f'Growth Center running on port {port}',flush=True);ThreadingHTTPServer((host,port),Handler).serve_forever()
