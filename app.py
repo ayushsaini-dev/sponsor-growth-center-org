@@ -123,7 +123,7 @@ def local_answer(c,mode,date,question,history):
  return 'Offline analyst cannot answer that question reliably. Use the read-only SQL explorer or enable Gemini for open-ended analysis. No unsupported answer has been invented.',None
 
 def copilot(c,mode,date,question):
- history=rows(c,'SELECT question,answer FROM chat WHERE mode=? ORDER BY id DESC LIMIT 6',(mode,))[::-1]; key=os.environ.get('GEMINI_API_KEY')
+ history=rows(c,'SELECT question,answer FROM chat WHERE mode=? ORDER BY id DESC LIMIT 6',(mode,))[::-1]; key=os.environ.get('GEMINI_API_KEY','').strip()
  if not key:return local_answer(c,mode,date,question,history)
  tools=[{'type':'function','function':{'name':'query_data','description':'Run a SELECT or WITH query on the selected data scope. Use aggregate SQL for calculations. Maximum 100 rows. Historical tables deduplicated and date-filtered; current views use latest versions.','parameters':{'type':'object','properties':{'sql':{'type':'string'}},'required':['sql']}}},{'type':'function','function':{'name':'get_metrics','description':'Get deterministic dashboard calculations for selected mode, date and definitions.','parameters':{'type':'object','properties':{}}}}]
  if mode=='simulation':tools.append({'type':'function','function':{'name':'draft_task','description':'Only if user requests task creation, draft a task for user confirmation; does not create actual task.','parameters':{'type':'object','properties':{k:{'type':'string'} for k in ['title','owner','due','priority','notes']},'required':['title','owner','due','priority','notes']}}})
@@ -132,7 +132,7 @@ def copilot(c,mode,date,question):
  for h in history:messages.extend([{'role':'user','content':h['question']},{'role':'assistant','content':h['answer']}])
  messages.append({'role':'user','content':question}); dd=None; evidence=[]
  for _ in range(6):
-  body={'model':os.environ.get('GEMINI_MODEL','gemini-2.5-flash'),'messages':messages,'tools':tools,'tool_choice':'auto','temperature':0.2,'max_tokens':2048}
+  body={'model':os.environ.get('GEMINI_MODEL','gemini-3.5-flash-lite').strip(),'messages':messages,'tools':tools,'tool_choice':'auto','temperature':0.2,'max_tokens':4096,'reasoning_effort':'low'}
   req=urllib.request.Request('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'})
   with urllib.request.urlopen(req,timeout=45) as response:msg=json.load(response)['choices'][0]['message']
   calls=msg.get('tool_calls') or []
@@ -208,7 +208,16 @@ class Handler(BaseHTTPRequestHandler):
      question=txt(d['question'],2000)
      if os.environ.get('GEMINI_API_KEY') and not allow_ai():self.send_json({'error':'Daily AI demo limit reached. Try again tomorrow.'},429);return
      try:answer,dd=copilot(c,mode,date,question)
-     except (urllib.error.URLError,KeyError,TimeoutError) as e:answer='Live AI unavailable (check configured model, key or network). No fabricated analysis. Offline mode is available by removing GEMINI_API_KEY and restarting.';dd=None
+     except urllib.error.HTTPError as e:
+      c.rollback()
+      status=e.code
+      print(f'Gemini request failed: HTTP {status}',flush=True)
+      reason={400:'request or API-key configuration rejected',401:'API credentials rejected',403:'API access denied',404:'configured model unavailable',429:'provider quota or rate limit reached',500:'provider server error',503:'provider temporarily unavailable'}.get(status,'provider request failed')
+      answer=f'Live Gemini unavailable (HTTP {status}: {reason}). No AI-generated conclusion returned. Use the SQL explorer for verified calculations.';dd=None
+     except (urllib.error.URLError,KeyError,TimeoutError,ValueError) as e:
+      c.rollback()
+      print(f'Gemini request failed: {type(e).__name__}',flush=True)
+      answer='Live Gemini unavailable (network or response error). No AI-generated conclusion returned. Use the SQL explorer for verified calculations.';dd=None
      c.execute('INSERT INTO chat(mode,question,answer,created) VALUES(?,?,?,?)',(mode,question,answer,datetime.datetime.now().isoformat()));c.commit();self.send_json({'answer':answer,'draft_id':dd});return
     if p=='/api/clear-chat':c.execute('DELETE FROM chat WHERE mode=?',(mode,));c.commit();self.send_json({'ok':True});return
    self.send_json({'error':'Not found'},404)
